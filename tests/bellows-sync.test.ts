@@ -462,6 +462,12 @@ describe('cursor lane', () => {
 // Presence
 // ---------------------------------------------------------------------------
 describe('decentralized presence', () => {
+  it('counts self immediately on open: a lone member is 1 online, never 0', async () => {
+    const hs = makeHandlers();
+    await openSync(hs);
+    expect(hs.log).toContain('presence:1');
+  });
+
   it('counts self plus peers; own presence echoes never double-count', async () => {
     const hs = makeHandlers();
     const { client } = await openSync(hs);

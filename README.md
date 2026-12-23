@@ -71,7 +71,16 @@ snippet mirrors `bellows/docs/OPS.md`; prefer `--ws-origins` allowlists and
 
 ```bash
 npm run typecheck     # tsc (server+tests) && vue-tsc (web)
-npm test              # 34 unit tests (baseline proto/store suites byte-untouched)
+npm test              # 35 unit tests (baseline proto/store suites byte-untouched)
 npm run e2e           # 5 real BoardSync clients vs a spawned isolated bell (10 checks)
+npm run test:browser  # real Chromium UI e2e (vite preview + spawned bell; 6 tests)
 BELL_BIN=<bell> npx vitest run --config vitest.live.config.ts   # live sync/restart tests
 ```
+
+`npm run test:browser` builds, serves `dist/` through `vite preview` (same-origin
+`/bwp` proxy), spawns its own isolated `bell serve --ws-port`, and drives two
+real browser contexts plus invalid-session fallback, presence, cursor, toolbar
+and broker-restart scenarios. Locally it reuses an existing Chromium install
+(`PLAYWRIGHT_BROWSERS_PATH` is honoured; a sibling `bellows-ts` local browser
+dir is picked up automatically, so nothing is downloaded into `~/.cache`).
+CI runs `npx playwright install --with-deps chromium` before the suite.

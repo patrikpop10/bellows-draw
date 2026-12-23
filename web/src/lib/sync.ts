@@ -246,6 +246,7 @@ export class BoardSync {
     this.h.onSnapshot(this.readBoard());
     this.h.onStatus('open');
     this.h.onBroker(true);
+    this.h.onPresence(this.liveMemberCount()); // self counts: a lone tab is "1 online", never 0
     this.everOpen = true;
 
     this.startPresence(client);

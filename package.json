@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Vue 3 shared drawing board over the Bellows messaging broker \u2014 sessions are BWP subjects, synced browser-direct via the bellows-ts WebSocket transport (BWP over RFC 6455 straight into `bell serve --ws-port`).",
+  "description": "Vue 3 shared drawing board over the Bellows messaging broker — sessions are BWP subjects, synced browser-direct via the bellows-ts WebSocket transport (BWP over RFC 6455 straight into `bell serve --ws-port`).",
   "engines": {
     "node": ">=20"
   },
@@ -13,13 +13,15 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json && vue-tsc -p web/tsconfig.json --noEmit",
     "test": "vitest run",
-    "e2e": "tsx scripts/e2e.ts"
+    "e2e": "tsx scripts/e2e.ts",
+    "test:browser": "npm run build && playwright test --config playwright.config.mjs"
   },
   "dependencies": {
     "bellows-ts": "file:vendor/bellows-ts-0.2.0.tgz",
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.10.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "tsx": "^4.19.2",
