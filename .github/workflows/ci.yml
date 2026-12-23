@@ -21,9 +21,9 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # The full chain, for real: a released `bell` binary serves BWP, the relay
-  # connects to it with the bellows-ts client, and the e2e script plays two
-  # browsers. If this passes, a browser in the CI run could have drawn.
+  # The full chain, for real: a released `bell` binary serves BWP over its native
+  # WebSocket lane (--ws-port, first available in bell v0.2.0), and the e2e script
+  # plays five real BoardSync clients over it — no relay process anywhere.
   e2e:
     runs-on: ubuntu-latest
     steps:
@@ -35,14 +35,13 @@ jobs:
       - name: fetch the bell binary (pinned; bump when bellows releases move)
         run: |
           curl -fsSL -o bell.tar.gz \
-            https://github.com/patrikpop10/bellows/releases/download/v0.1.4/bell-0.1.4-linux-x64.tar.gz
+            https://github.com/patrikpop10/bellows/releases/download/v0.2.0/bell-0.2.0-linux-x64.tar.gz
           tar xzf bell.tar.gz
           chmod +x bell
-      - name: start bell serve + relay
-        run: |
-          ./bell serve --port 4222 > bell.log 2>&1 &
-          npx tsx server/relay.ts > relay.log 2>&1 &
-      - run: node scripts/e2e.mjs
+      - name: run the browser-direct e2e (spawns its own isolated broker)
+        run: npx tsx scripts/e2e.ts
+        env:
+          BELL_BIN: ./bell
       - if: failure()
         run: |
-          cat bell.log relay.log 2>/dev/null
+          ls /tmp/bd-bell-* 2>/dev/null || true

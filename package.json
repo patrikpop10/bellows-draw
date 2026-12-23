@@ -3,29 +3,25 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Vue 3 shared drawing board over the Bellows messaging broker — sessions are BWP subjects, synced via the bellows-ts client through a tiny WS⇄BWP relay.",
+  "description": "Vue 3 shared drawing board over the Bellows messaging broker \u2014 sessions are BWP subjects, synced browser-direct via the bellows-ts WebSocket transport (BWP over RFC 6455 straight into `bell serve --ws-port`).",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "dev": "concurrently -k -n relay,web \"tsx server/relay.ts\" \"vite\"",
-    "relay": "tsx server/relay.ts",
+    "dev": "vite",
     "web": "vite",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json && vue-tsc -p web/tsconfig.json --noEmit",
     "test": "vitest run",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "tsx scripts/e2e.ts"
   },
   "dependencies": {
-    "bellows-ts": "file:vendor/bellows-ts-0.1.0.tgz",
-    "vue": "^3.5.13",
-    "ws": "^8.18.0"
+    "bellows-ts": "file:vendor/bellows-ts-0.2.0.tgz",
+    "vue": "^3.5.13"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/ws": "^8.5.13",
     "@vitejs/plugin-vue": "^5.2.1",
-    "concurrently": "^9.1.0",
     "tsx": "^4.19.2",
     "typescript": "~5.7.2",
     "vite": "^6.0.0",

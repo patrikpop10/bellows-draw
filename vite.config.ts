@@ -8,13 +8,14 @@ export default defineConfig({
     // family on Node, so ::1 vs 127.0.0.1 can get ECONNREFUSED)
     host: true,
     port: 5173,
-    // fail fast rather than silently moving to 5174 while an old tab on 5173
-    // keeps talking to a stale dev server
     strictPort: true,
-    // dev: the web app and the relay are separate processes; the dev server
-    // proxies /ws (HTTP→WS upgrade) to the relay so both share one origin.
+    // dev: the browser speaks BWP over WebSocket straight to `bell serve --ws-port`
+    // (same origin via the dev proxy). Override the target with BELLOW_WS_TARGET.
     proxy: {
-      '/ws': { target: 'ws://127.0.0.1:8080', ws: true },
+      '/bwp': {
+        target: process.env.BELLOW_WS_TARGET ?? 'ws://127.0.0.1:4225',
+        ws: true,
+      },
     },
   },
 });
