@@ -1,0 +1,11 @@
+{
+  "apiPrefix": "$STREAM.",
+  "segmentBytes": 67108864,
+  "syncMs": 50,
+  "streams": [
+    {
+      "name": "DRAW",
+      "subjects": ["draw.*.events"]
+    }
+  ]
+}

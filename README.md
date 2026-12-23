@@ -10,27 +10,34 @@ Vue 3 + Vite front end, strokes synced live between every browser in a
 ## Architecture
 
 ```
-browser (Vue 3 + bellows-ts, BWP over WebSocket)
+browser (Vue 3 + bellows-ts + bellows-ts/streams, BWP over WebSocket)
    │  ws:// (or wss:// behind TLS)
    ▼
-bell serve --ws-port   ──mesh──▶ other bell nodes
+bell serve --ws-port  ──BWP (TCP)──▶ bstreams sidecar (DRAW stream on local disk)
+   ──mesh──▶ other bell nodes
 ```
 
 **No relay process.** Since `bell` v0.2.0 the broker speaks BWP natively over
 WebSocket (`--ws-port`), so the browser connects directly with the
 [`bellows-ts`](https://github.com/patrikpop10/bellows-ts) client (opt-in
 `autoReconnect` replays subscriptions with their original sids after every
-reconnect; a client-side heartbeat detects dead servers).
+reconnect; a client-side heartbeat detects dead servers). When a **Streams**
+sidecar (`bstreams serve --config streams.json`) is attached, `BoardSync`
+auto-detects it at startup (`$STREAM.INFO`, ~800 ms timeout; disable with
+`?streams=0` or `BD_STREAMS=0`) and replays the session's `draw.<session>.events`
+from an ephemeral pull consumer while buffering live writes — so the board
+survives with **zero peers online**. Without Streams it falls back to the
+Phase 1 peer-snapshot path. Both modes remain zero relay.
 
 Sessions map to Bellows subjects (grammar enforced by
 `server/proto.ts`'s `isSession` — lowercase alphanumerics + hyphen, ≤32 chars):
 
 | Subject | Carries | Why |
 |---|---|---|
-| `draw.<session>.events` | strokes + clears | the durable board record (Phase 2 Streams will record exactly `draw.*.events`) |
+| `draw.<session>.events` | strokes + clears, each with a unique `eid` | durable board record; `streams.json`'s `DRAW` stream records `draw.*.events` only |
 | `draw.<session>.cursor` | live pointers (30 Hz) | ephemeral, never stored, kept off `.events` |
 | `draw.<session>.presence` | join/heartbeat/bye | decentralized membership — peers expire after 15 s, count includes self |
-| `draw.<session>.snapshot` | late-joiner board via request/reply | deterministic oldest-peer responder; Phase 2 Streams replay takes over |
+| `draw.<session>.snapshot` | late-joiner board via request/reply | deterministic oldest-peer responder — fallback when Streams is unavailable |
 
 Invariants (same as always, now enforced in `web/src/lib/sync.ts`):
 
@@ -46,6 +53,11 @@ Invariants (same as always, now enforced in `web/src/lib/sync.ts`):
   original sids; BoardSync re-announces presence, re-runs the `ping()`
   registration barrier, and re-requests the peer snapshot (merged by stroke id,
   so confirmed strokes survive).
+- **Streams replay + concurrent writes converge**: events buffered from the
+  moment subscriptions exist are applied after ordered replay, deduped by `eid`
+  in a bounded set; the ephemeral replay consumer is deleted after replay (and
+  never writes `.json`/`.cur` files), so concurrent live writes and replay
+  converge on the same board.
 
 ## Run it
 
@@ -53,10 +65,18 @@ Invariants (same as always, now enforced in `web/src/lib/sync.ts`):
 # 1. a WS-enabled broker (bell v0.2.0+)
 bell serve --port 4222 --ws-port 4225
 
-# 2. the app (Vite on :5173, proxying /bwp → :4225)
+# 2. optional Streams sidecar: durable replay with zero peers online
+bstreams serve --data ./bstreams-data --connect 127.0.0.1:4222 --config streams.json
+
+# 3. the app (Vite on :5173, proxying /bwp → :4225)
 npm install
 npm run dev
 ```
+
+`streams.json` declares the `DRAW` stream (`subjects: ["draw.*.events"]`); if
+`bstreams serve` also uses `--api-token`, pass `?api-token=…` (or store it in
+`sessionStorage['bd-api-token']`). `?streams=0` / `BD_STREAMS=0` forces the
+peer-snapshot fallback.
 
 `BELLOW_WS_TARGET` overrides the dev-proxy target. `?broker=ws://…` and
 `?token=…` URL params override the broker URL and auth token per tab; with
@@ -71,11 +91,16 @@ snippet mirrors `bellows/docs/OPS.md`; prefer `--ws-origins` allowlists and
 
 ```bash
 npm run typecheck     # tsc (server+tests) && vue-tsc (web)
-npm test              # 35 unit tests (baseline proto/store suites byte-untouched)
+npm test              # 42 unit tests (baseline proto/store suites byte-untouched; 7 Streams replay)
 npm run e2e           # 5 real BoardSync clients vs a spawned isolated bell (10 checks)
-npm run test:browser  # real Chromium UI e2e (vite preview + spawned bell; 6 tests)
+BELL_BIN=<bell> npx vitest run --config vitest.live.config.ts tests-live/streams-draw.live.ts   # real bell + bstreams killer e2e (2 tests)
+BELL_BIN=<bell> npm run test:browser  # real Chromium UI e2e (vite preview + spawned bell + bstreams; 8 tests)
 BELL_BIN=<bell> npx vitest run --config vitest.live.config.ts   # live sync/restart tests
 ```
+
+`tests-live/streams-draw.live.ts` and `npm run test:browser` spawn a `bstreams`
+sidecar; `tests-live/streams-harness.mjs` builds sibling
+`../bellows/tools/Bellows.Streams` (or uses `BSTREAMS_BIN` / `BELLOW_REPO_DIR`).
 
 `npm run test:browser` builds, serves `dist/` through `vite preview` (same-origin
 `/bwp` proxy), spawns its own isolated `bell serve --ws-port`, and drives two

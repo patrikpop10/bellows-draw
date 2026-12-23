@@ -42,12 +42,27 @@ jobs:
         run: npx tsx scripts/e2e.ts
         env:
           BELL_BIN: ./bell
+      - uses: actions/checkout@v5
+        with:
+          repository: patrikpop10/bellows
+          path: bellows
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: build the bstreams sidecar (Streams replay tests)
+        run: dotnet build bellows/tools/Bellows.Streams -c Release
+      - name: run the Streams live killer e2e (zero-peer replay, concurrent replay, bstreams kill -9)
+        run: npx vitest run --config vitest.live.config.ts tests-live/streams-draw.live.ts
+        env:
+          BELL_BIN: ./bell
+          BELLOW_REPO_DIR: ${{ github.workspace }}/bellows
       - name: install Chromium for the Playwright UI e2e
         run: npx playwright install --with-deps chromium
-      - name: run the browser UI e2e (vite preview + real bell, 6 Playwright tests)
+      - name: run the browser UI e2e (vite preview + real bell + bstreams, 8 Playwright tests)
         run: npm run test:browser
         env:
           BELL_BIN: ./bell
+          BELLOW_REPO_DIR: ${{ github.workspace }}/bellows
       - if: failure()
         run: |
-          ls /tmp/bd-bell-* 2>/dev/null || true
+          ls /tmp/bd-bell-* /tmp/bd-streams-* 2>/dev/null || true

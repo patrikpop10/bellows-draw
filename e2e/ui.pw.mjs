@@ -12,13 +12,18 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { BellowsClient } from 'bellows-ts';
+import { StreamsClient } from 'bellows-ts/streams';
 import { spawnBell, cleanupAllSpawned } from '../tests-live/bell-harness.mjs';
+import { spawnStreamsDaemon, cleanupAllStreams } from '../tests-live/streams-harness.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_ID = 'bd-pw';
 
 let bell = null;
 let preview = null;
+let streams = null;
+let streamsDataDir = '';
 let baseUrl = '';
 let previewLog = '';
 
@@ -51,6 +56,17 @@ test.beforeAll(async () => {
     throw new Error('dist/ missing — run `npm run build` first (test:browser does)');
   }
   bell = await spawnBell({ serverId: SERVER_ID });
+  streams = await spawnStreamsDaemon({
+    bellPort: bell.ports.tcp,
+    config: {
+      apiPrefix: '$STREAM.',
+      segmentBytes: 65536,
+      syncMs: 20,
+      streams: [{ name: 'DRAW', subjects: ['draw.*.events'] }],
+    },
+  });
+  await streams.waitConnected();
+  streamsDataDir = streams.dataDir;
   const port = await freePort();
   const viteBin = path.join(root, 'node_modules/vite/bin/vite.js');
   preview = spawn(
@@ -72,6 +88,10 @@ test.afterAll(async () => {
   if (preview && preview.exitCode === null) {
     try { preview.kill('SIGKILL'); } catch { /* ignore */ }
   }
+  if (streams) {
+    try { await streams.stopGracefully(5000); } catch { /* ignore */ }
+  }
+  await cleanupAllStreams();
   if (bell) {
     try { await bell.stopGracefully(5000); } catch { /* ignore */ }
   }
@@ -191,6 +211,20 @@ async function drawStroke(page, from, to, steps = 12) {
   await page.mouse.up();
 }
 
+
+async function streamDrawInfo() {
+  const c = await BellowsClient.connect('127.0.0.1', bell.ports.tcp, {
+    heartbeat: false,
+    requestTimeoutMs: 2000,
+    connectTimeoutMs: 2000,
+  });
+  try {
+    const sdk = new StreamsClient(c);
+    return await sdk.info(2000);
+  } finally {
+    await c.close();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // tests
@@ -354,6 +388,89 @@ test('toolbar color, width, eraser work and invite-link button shows toast', asy
   }
 });
 
+test('Streams replay: board survives zero peers online and replay consumers leave no files', async ({ browser }) => {
+  const infoBefore = await streamDrawInfo();
+  const drawBefore = infoBefore.streams.find((s) => s.name === 'DRAW');
+  const baselineSeq = drawBefore ? drawBefore.lastSeq : 0;
+
+  const a = await openBoard(browser, 'ui-replay', 'alice');
+  try {
+    await waitOpen(a.page, 1);
+    await drawStroke(a.page, [200, 200], [650, 550]);
+    await drawStroke(a.page, [950, 250], [1250, 750]);
+    await expect.poll(() => nonBgPixels(a.page)).toBeGreaterThan(0);
+
+    // Wait for the final pointer-up events to reach the bstreams DRAW log + commit barrier.
+    let lastSeen = -1;
+    await expect.poll(async () => {
+      const info = await streamDrawInfo();
+      const s = info.streams.find((x) => x.name === 'DRAW');
+      if (!s || s.lastSeq <= baselineSeq || s.lastCommittedSeq < s.lastSeq) {
+        lastSeen = -1;
+        return false;
+      }
+      const stable = s.lastSeq === lastSeen;
+      lastSeen = s.lastSeq;
+      return stable;
+    }, { timeout: 10_000, intervals: [150, 200, 250] }).toBe(true);
+    const sigA = await canvasSignature(a.page);
+    await a.context.close(); // zero browsers/peers for this session remain
+
+    const b = await openBoard(browser, 'ui-replay', 'bob');
+    try {
+      await waitOpen(b.page, 1);
+      await expect.poll(() => nonBgPixels(b.page), { timeout: 10_000 }).toBeGreaterThan(0);
+      await expect.poll(async () => (await canvasSignature(b.page)) === sigA, { timeout: 10_000 }).toBe(true);
+
+      // Ephemeral replay consumer is deleted (and never writes .json/.cur files per join).
+      await expect.poll(async () => {
+        const info = await streamDrawInfo();
+        return info.consumers.filter((c) => c.ephemeral && c.name.startsWith('replay-')).length;
+      }, { timeout: 5000 }).toBe(0);
+      const consumerDir = path.join(streamsDataDir, 'consumers', 'DRAW');
+      const files = fs.existsSync(consumerDir) ? fs.readdirSync(consumerDir) : [];
+      expect(files).toEqual([]);
+    } finally {
+      await b.context.close();
+    }
+  } finally {
+    await a.context.close().catch(() => {});
+  }
+});
+
+test('Streams replay: concurrent writes during replay converge to identical boards', async ({ browser }) => {
+  const writer = await openBoard(browser, 'ui-concurrent', 'writer');
+  let r1 = null;
+  let r2 = null;
+  try {
+    await waitOpen(writer.page, 1);
+    const openR1 = openBoard(browser, 'ui-concurrent', 'reader-1');
+    const openR2 = openBoard(browser, 'ui-concurrent', 'reader-2');
+    const drawWhileReplaying = (async () => {
+      await drawStroke(writer.page, [150, 150], [600, 450]);
+      await drawStroke(writer.page, [800, 200], [1150, 650]);
+      await drawStroke(writer.page, [300, 700], [900, 850]);
+    })();
+    [r1, r2] = await Promise.all([openR1, openR2, drawWhileReplaying]);
+    await waitOpen(writer.page);
+    await waitOpen(r1.page);
+    await waitOpen(r2.page);
+    await expect.poll(async () => {
+      const [sw, s1, s2] = await Promise.all([
+        canvasSignature(writer.page),
+        canvasSignature(r1.page),
+        canvasSignature(r2.page),
+      ]);
+      const pixels = await nonBgPixels(r1.page);
+      return pixels > 0 && sw === s1 && s1 === s2;
+    }, { timeout: 10_000 }).toBe(true);
+  } finally {
+    await r1?.context.close().catch(() => {});
+    await r2?.context.close().catch(() => {});
+    await writer.context.close();
+  }
+});
+
 test('broker SIGTERM restart: reconnecting toast, then open and strokes sync again', async ({ browser }) => {
   const a = await openBoard(browser, 'ui-restart', 'alice');
   const b = await openBoard(browser, 'ui-restart', 'bob');
@@ -362,6 +479,7 @@ test('broker SIGTERM restart: reconnecting toast, then open and strokes sync aga
     await waitOpen(b.page, 2);
     await drawStroke(a.page, [250, 250], [650, 650]);
     await expect.poll(() => nonBgPixels(b.page)).toBeGreaterThan(0);
+    await expect.poll(async () => (await canvasSignature(a.page)) === (await canvasSignature(b.page))).toBe(true);
     const beforeRestart = await canvasSignature(a.page);
 
     const { ports } = bell;

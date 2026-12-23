@@ -35,6 +35,7 @@ import {
   RequestTimeoutError,
   type BellowsMessage,
 } from 'bellows-ts';
+import { StreamsClient } from 'bellows-ts/streams';
 import {
   isSession,
   validateCursor,
@@ -64,6 +65,12 @@ const CONNECT_RETRY_MAX_MS = 10_000;
 const HEARTBEAT_MS = 5000;
 const PEER_EXPIRY_MS = 15_000;
 const SNAPSHOT_TIMEOUT_MS = 400;
+const STREAMS_INFO_TIMEOUT_MS = 800;
+const STREAMS_REPLAY_TIMEOUT_MS = 4500;
+const STREAMS_REPLAY_MAX_MESSAGES = 500;
+const STREAMS_API_PREFIX = '$STREAM.';
+const STREAMS_DRAW_STREAM = 'DRAW';
+const RECENT_EID_CAP = 4096;
 
 const eventsSubject = (s: string): string => `draw.${s}.events`;
 const cursorSubject = (s: string): string => `draw.${s}.cursor`;
@@ -116,6 +123,28 @@ export function resolveBrokerConfig(): { url: string; token?: string } {
   return { url, token };
 }
 
+/** Streams auto-detect config: browser `?streams=0` + `?api-token=`, Node env
+ * `BD_STREAMS=0` / `BD_API_TOKEN`. Detection is enabled by default; the server's own short
+ * `$STREAM.INFO` timeout falls back to the Phase 1 peer-snapshot path when Streams is absent. */
+export function resolveStreamsConfig(): { enabled: boolean; apiToken?: string } {
+  const win = browserWindow();
+  if (win.location !== undefined) {
+    const params = new URLSearchParams(win.location.search);
+    if (params.get('streams') === '0') return { enabled: false };
+    const token = params.get('api-token') ?? win.sessionStorage?.getItem('bd-api-token') ?? undefined;
+    return { enabled: true, apiToken: token };
+  }
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  if (env?.BD_STREAMS === '0') return { enabled: false };
+  return { enabled: true, apiToken: env?.BD_API_TOKEN ?? undefined };
+}
+
+type WireEvent = RelayEvent & { eid?: string };
+interface BufferedBoardEvent {
+  evt: RelayEvent;
+  eid?: string;
+}
+
 export class BoardSync {
   private client: BellowsClient | null = null;
   private closedByUs = false;
@@ -136,6 +165,14 @@ export class BoardSync {
   /** Own join timestamp: responders compare it against their own join time so exactly the
    * oldest live member answers a snapshot request (ties broken by member id). */
   private joinedAtMs = 0;
+  /** Streams replay state: while `replaying`, live events are buffered and applied after replay
+   * for replay+live convergence; a bounded recent-eid set dedupes replay/buffered/live overlap. */
+  private streamsMode = false;
+  private replaying = false;
+  private bufferedEvents: BufferedBoardEvent[] = [];
+  private recentEids = new Set<string>();
+  private recentEidOrder: string[] = [];
+  private eventCounter = 0;
   /** Board state — fed ONLY by received broker events (relay.ts invariant). */
   private readonly store = new SessionStore<string>();
   /** Self member id inside the store room: `join` is idempotent per member and returns a
@@ -227,6 +264,14 @@ export class BoardSync {
   }
 
   private async startSession(client: BellowsClient): Promise<void> {
+    const streamsCfg = resolveStreamsConfig();
+    if (streamsCfg.enabled) {
+      // Buffer from the moment subscriptions exist (including the short INFO auto-detect window)
+      // so concurrent live writes are ordered after replay and deduped by eid instead of inserted
+      // ahead of historical records.
+      this.replaying = true;
+      this.bufferedEvents = [];
+    }
     const onEvents = (msg: BellowsMessage): void => this.onBoardEvent(msg);
     const onCursor = (msg: BellowsMessage): void => this.onCursorFrame(msg);
     const onPresence = (msg: BellowsMessage): void => this.onPresenceFrame(msg);
@@ -243,6 +288,32 @@ export class BoardSync {
     await client.ping();
 
     this.joinedAtMs = Date.now();
+    this.streamsMode = false;
+    if (streamsCfg.enabled) {
+      let replayed = false;
+      try {
+        replayed = await this.tryStreamsReplay(client, streamsCfg.apiToken);
+      } catch (err) {
+        if (this.closedByUs) return;
+        throw err;
+      }
+      if (this.closedByUs) return;
+      if (replayed) {
+        this.streamsMode = true;
+        this.replaying = false;
+        this.drainBufferedToStore();
+        this.h.onSnapshot(this.readBoard());
+        this.h.onStatus('open');
+        this.h.onBroker(true);
+        this.h.onPresence(this.liveMemberCount());
+        this.everOpen = true;
+        this.startPresence(client);
+        return;
+      }
+    }
+    if (this.closedByUs) return;
+    this.replaying = false;
+    this.drainBufferedToStore();
     this.h.onSnapshot(this.readBoard());
     this.h.onStatus('open');
     this.h.onBroker(true);
@@ -251,6 +322,119 @@ export class BoardSync {
 
     this.startPresence(client);
     await this.requestPeerSnapshot(client);
+  }
+
+  // ---------------------------------------------------------------- Streams replay (M2.6)
+
+  private nextEventId(): string {
+    this.eventCounter += 1;
+    return `${this.memberId}-${Date.now().toString(36)}-${this.eventCounter.toString(36)}`;
+  }
+
+  private rememberEid(eid: string): boolean {
+    if (this.recentEids.has(eid)) return false;
+    this.recentEids.add(eid);
+    this.recentEidOrder.push(eid);
+    if (this.recentEidOrder.length > RECENT_EID_CAP) {
+      const old = this.recentEidOrder.shift();
+      if (old !== undefined) this.recentEids.delete(old);
+    }
+    return true;
+  }
+
+  private extractEid(parsed: unknown): string | undefined {
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const v = (parsed as { eid?: unknown }).eid;
+    return typeof v === 'string' && v.length > 0 ? v.slice(0, 128) : undefined;
+  }
+
+  private applyEvent(evt: RelayEvent, eid: string | undefined, notify: boolean): boolean {
+    if (eid !== undefined && !this.rememberEid(eid)) return false;
+    if (evt.t === 'stroke') {
+      this.store.addStroke(evt.s, evt.d);
+      if (notify) this.h.onStroke(evt.d);
+      return true;
+    }
+    if (evt.t === 'clear') {
+      this.store.clear(evt.s);
+      if (notify) this.h.onClear();
+      return true;
+    }
+    return false; // cursors never ride .events
+  }
+
+  private drainBufferedToStore(): void {
+    if (this.bufferedEvents.length === 0) return;
+    const buffered = this.bufferedEvents;
+    this.bufferedEvents = [];
+    for (const item of buffered) this.applyEvent(item.evt, item.eid, false);
+  }
+
+  private parseReplayEvent(payload: Uint8Array): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(payload));
+    } catch {
+      return;
+    }
+    const evt = validateRelayEvent(parsed);
+    if (evt === null) {
+      if (typeof parsed === 'object' && parsed !== null && 's' in parsed) {
+        const s = (parsed as { s?: unknown }).s;
+        if (!isSession(s)) this.h.onError('invalid session id in board event');
+      }
+      return;
+    }
+    if (evt.s !== this.session) return;
+    this.applyEvent(evt, this.extractEid(parsed), false);
+  }
+
+  /** Auto-detect Streams (`$STREAM.INFO`, short timeout): if DRAW exists, replay this session's
+   * `draw.<s>.events` from an ephemeral pull consumer into the fresh store while live events are
+   * buffered, then delete the consumer. Returns false (caller falls back to peer snapshot) when
+   * Streams is unreachable, lacks DRAW, or the API rejects the request. */
+  private async tryStreamsReplay(client: BellowsClient, apiToken: string | undefined): Promise<boolean> {
+    let streams: StreamsClient | null = new StreamsClient(client, {
+      apiPrefix: STREAMS_API_PREFIX,
+      apiToken,
+    });
+    let consumer: string | null = null;
+    try {
+      const info = await streams.info(STREAMS_INFO_TIMEOUT_MS);
+      if (!info.streams.some((s) => s.name === STREAMS_DRAW_STREAM)) return false;
+      consumer = `replay-${this.memberId}-${randomId()}`;
+      await streams.createConsumer(
+        STREAMS_DRAW_STREAM,
+        consumer,
+        { ephemeral: true, filterSubject: eventsSubject(this.session), start: 'first' },
+        STREAMS_REPLAY_TIMEOUT_MS,
+      );
+      let ackSeq: bigint | undefined;
+      for (;;) {
+        const batch = await streams.fetch(STREAMS_DRAW_STREAM, consumer, {
+          maxMessages: STREAMS_REPLAY_MAX_MESSAGES,
+          ackSeq,
+          expiresMs: 0,
+          timeoutMs: STREAMS_REPLAY_TIMEOUT_MS,
+        });
+        for (const rec of batch.records) this.parseReplayEvent(rec.payload);
+        if (batch.records.length === 0) break;
+        ackSeq = batch.leaseTo;
+      }
+      return true;
+    } catch (err) {
+      if (this.closedByUs) return false;
+      if (client.state !== 'open') throw err;
+      return false;
+    } finally {
+      if (streams !== null && consumer !== null) {
+        try {
+          await streams.deleteConsumer(STREAMS_DRAW_STREAM, consumer, 1000);
+        } catch {
+          // best effort — server also reaps leaked ephemeral consumers on inactivity
+        }
+      }
+    }
   }
 
   private async onReconnected(client: BellowsClient): Promise<void> {
@@ -290,13 +474,12 @@ export class BoardSync {
       return; // malformed payload on a VALID session: drop quietly
     }
     if (evt.s !== this.session) return;
-    if (evt.t === 'stroke') {
-      this.store.addStroke(evt.s, evt.d);
-      this.h.onStroke(evt.d);
-    } else if (evt.t === 'clear') {
-      this.store.clear(evt.s);
-      this.h.onClear();
+    const eid = this.extractEid(parsed);
+    if (this.replaying) {
+      this.bufferedEvents.push({ evt, eid });
+      return;
     }
+    this.applyEvent(evt, eid, true);
     // cursors never ride .events (Phase 2 Streams: draw.*.events is strokes+clear only)
   }
 
@@ -476,14 +659,16 @@ export class BoardSync {
   // ---------------------------------------------------------------- public surface
 
   sendStroke(d: Stroke): void {
-    this.sendBoardEvent({ t: 'stroke', s: this.session, d }, 'stroke');
+    const evt: WireEvent = { t: 'stroke', s: this.session, d, eid: this.nextEventId() };
+    this.sendBoardEvent(evt, 'stroke');
   }
 
   sendClear(): void {
-    this.sendBoardEvent({ t: 'clear', s: this.session }, 'clear');
+    const evt: WireEvent = { t: 'clear', s: this.session, eid: this.nextEventId() };
+    this.sendBoardEvent(evt, 'clear');
   }
 
-  private sendBoardEvent(evt: RelayEvent, what: 'stroke' | 'clear'): void {
+  private sendBoardEvent(evt: RelayEvent | WireEvent, what: 'stroke' | 'clear'): void {
     if (this.closedByUs) return; // post-close sends are silent no-ops (legacy BoardSync)
     const client = this.client;
     if (client === null || client.state !== 'open') {
@@ -536,5 +721,8 @@ export class BoardSync {
     this.disposeFns = [];
     this.sids.clear();
     this.peers.clear();
+    this.replaying = false;
+    this.bufferedEvents = [];
+    this.streamsMode = false;
   }
 }
