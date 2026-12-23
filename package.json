@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "concurrently -k -n relay,web \"npm:relay\" \"npm:web\"",
+    "dev": "concurrently -k -n relay,web \"tsx server/relay.ts\" \"vite\"",
     "relay": "tsx server/relay.ts",
     "web": "vite",
     "build": "vite build",

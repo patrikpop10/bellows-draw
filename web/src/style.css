@@ -19,8 +19,10 @@ body {
 
 header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 14px;
+  flex-wrap: wrap;
 }
 
 .logo {
@@ -38,6 +40,20 @@ header {
   font-size: 13px;
 }
 .session-chip:hover {
+  border-color: #7dd3fc;
+}
+
+.name-input {
+  width: 130px;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.name-input:focus {
+  outline: none;
   border-color: #7dd3fc;
 }
 

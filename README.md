@@ -23,9 +23,18 @@ bridges WebSocket ⇄ BWP. Everything else is the broker's job:
 - **The relay subscribes once with the wildcard `draw.>`** — every session's
   traffic arrives on that single subscription.
 - **Sharing = the URL.** `?session=<id>` is the whole state; two browsers on
-  the same session id are on the same board, wherever they are.
+  the same session id are on the same board, wherever they are. Bare `/` lands
+  on the shared `default` session, so a second tab on the base URL joins it too.
+- **Broker restarts don't wedge the relay.** The relay redials `bell serve` with
+  backoff, replays `SUB draw.>` on every reconnect, and tells browsers
+  `{t:'broker',up}` so the header shows `reconnecting broker` instead of a false `open`.
 - **The broker is the source of truth.** Strokes are stored/broadcast only on
   the DELIVER leg; your own publish echoes back and is deduped by stroke id.
+- **Live progress, not just pointer-up.** Your stroke draws locally at pointer
+  rate on an overlay canvas and streams at ~30 Hz to peers with cumulative
+  points. Peers and the store upsert by stroke id (in place, draw order kept),
+  so a lost live frame self-heals on the next update and pointer-up sends the
+  final stroke. Late joiners see strokes already in progress.
 - **Mesh-ready.** A second relay joining a Bellows mesh (M9) bridges sessions
   across hosts — the relay code doesn't change.
 
@@ -41,9 +50,14 @@ npm install
 npm run dev        # relay on :8080 + vite on :5173 (/ws is proxied)
 ```
 
-Open http://localhost:5173 — the session id is generated and put in the URL.
-Click the session chip (or just copy the address bar) and send the link to
-another browser. Colors, widths, eraser, clear; presence count in the header.
+Open http://localhost:5173 — you land on the shared `default` session (pass
+`?session=<id>` for a separate board). Open a second tab or browser on the same
+URL to draw together, or click the session chip to copy the invite link. Colors,
+widths, eraser, clear; presence count and broker status in the header. Set your
+name in the header box: peers see a labelled, colored pointer following your
+cursor live (each person gets a stable pointer color; positions ride
+`draw.<session>.events` like strokes, best-effort and never stored in
+snapshots; idle pointers fade after 5 s).
 
 ### Configuration (env, relay)
 

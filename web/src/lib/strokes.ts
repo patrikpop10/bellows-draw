@@ -9,11 +9,22 @@ export interface Stroke {
   p: number[]; // flat [x0,y0,x1,y1,…]
 }
 
+/** Another participant's live pointer + display name. */
+export interface PeerCursor {
+  id: string;
+  n: string;
+  x: number;
+  y: number;
+  c: string;
+}
+
 /** Logical board size — same for every peer; CSS scales the canvas to fit. */
 export const CANVAS_W = 1600;
 export const CANVAS_H = 1000;
 /** Board background = eraser color. */
 export const BOARD_BG = '#ffffff';
+/** Coordinate cap in `p` — keep in sync with MAX_POINTS in server/proto.ts. */
+export const MAX_COORDS = 8192;
 
 let counter = 0;
 export function newStrokeId(user: string): string {

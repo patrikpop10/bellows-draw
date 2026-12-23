@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSession, validateRelayEvent, validateStroke } from '../server/proto.js';
+import { isSession, validateCursor, validateRelayEvent, validateStroke } from '../server/proto.js';
 
 describe('session ids (subject-safe tokens)', () => {
   it('accepts lowercase alphanumerics and hyphens', () => {
@@ -29,8 +29,18 @@ describe('stroke validation (loud rejection at the door)', () => {
     p: [10, 20, 30, 40, 50, 60],
   };
 
-  it('accepts a well-formed stroke', () => {
+  it('accepts a well-formed stroke across the full 1600×1000 board', () => {
     expect(validateStroke(good)).toEqual(good);
+    expect(validateStroke({ ...good, p: [1200, 50, 1599, 999] })).not.toBeNull();
+    expect(validateStroke({ ...good, p: [0, 0, 1600, 1000] })).not.toBeNull();
+    expect(validateStroke({ ...good, p: [1500, 10] })).not.toBeNull(); // single dot on the right
+  });
+
+  it('checks x against canvas width and y against canvas height', () => {
+    expect(validateStroke({ ...good, p: [1601, 10] })).toBeNull(); // x too wide
+    expect(validateStroke({ ...good, p: [10, 1001] })).toBeNull(); // y too tall (y ≤ 1000 < 1600)
+    expect(validateStroke({ ...good, p: [10, 20, -1, 30] })).toBeNull(); // negative x
+    expect(validateStroke({ ...good, p: [10, 20, 30, -1] })).toBeNull(); // negative y
   });
 
   it('rejects malformed strokes', () => {
@@ -62,5 +72,28 @@ describe('relay events (the only shapes that ride BWP)', () => {
     expect(validateRelayEvent({ t: 'clear', s: 'BAD' })).toBeNull();
     expect(validateRelayEvent({ t: 'undo', s: 'e2e' })).toBeNull();
     expect(validateRelayEvent({ t: 'stroke', s: 'e2e', d: { nope: true } })).toBeNull();
+  });
+
+  it('accepts a named cursor on the board and rides relay events', () => {
+    const cur = { id: 'tab123', n: 'Patrik', x: 1234.5, y: 42, c: '#e11d48' };
+    expect(validateCursor(cur)).toEqual(cur);
+    expect(validateCursor({ ...cur, n: '  Ana  ' })?.n).toBe('Ana');
+    expect(validateRelayEvent({ t: 'cursor', s: 'e2e', d: cur })).toEqual({
+      t: 'cursor', s: 'e2e', d: cur,
+    });
+  });
+
+  it('rejects malformed cursors', () => {
+    const cur = { id: 'tab123', n: 'Patrik', x: 100, y: 50, c: '#e11d48' };
+    expect(validateCursor({ ...cur, n: '' })).toBeNull();
+    expect(validateCursor({ ...cur, n: '   ' })).toBeNull();
+    expect(validateCursor({ ...cur, n: 'x'.repeat(25) })).toBeNull();
+    expect(validateCursor({ ...cur, n: 'bad\nname' })).toBeNull();
+    expect(validateCursor({ ...cur, x: 1601 })).toBeNull();
+    expect(validateCursor({ ...cur, y: -1 })).toBeNull();
+    expect(validateCursor({ ...cur, x: NaN })).toBeNull();
+    expect(validateCursor({ ...cur, c: 'blue' })).toBeNull();
+    expect(validateCursor({ ...cur, id: '' })).toBeNull();
+    expect(validateRelayEvent({ t: 'cursor', s: 'BAD', d: cur })).toBeNull();
   });
 });

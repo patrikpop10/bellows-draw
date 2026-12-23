@@ -23,6 +23,18 @@ describe('SessionStore', () => {
     expect(st.join('a', 'm3').length).toBe(2);
   });
 
+  it('upserts live stroke updates by id in place, keeping draw order', () => {
+    const st = new SessionStore<string>();
+    st.addStroke('a', stroke(1)); // p: [1, 1]
+    st.addStroke('a', stroke(2)); // p: [2, 2]
+    st.addStroke('a', { ...stroke(1), p: [1, 1, 10, 10, 20, 20] });
+    st.addStroke('a', { ...stroke(2), p: [2, 2, 30, 30] });
+    const snap = st.join('a', 'm1');
+    expect(snap.map((s) => s.id)).toEqual(['s1', 's2']);
+    expect(snap[0]!.p).toEqual([1, 1, 10, 10, 20, 20]);
+    expect(snap[1]!.p).toEqual([2, 2, 30, 30]);
+  });
+
   it('caps strokes by dropping the oldest', () => {
     const st = new SessionStore<string>();
     st.join('a', 'm1');
@@ -42,6 +54,18 @@ describe('SessionStore', () => {
     expect(st.leave('m2')).toBe('a');
     expect(st.count('a')).toBe(1);
     expect(st.leave('m2')).toBeNull();
+  });
+
+  it('re-joining another session moves the member instead of duplicating it', () => {
+    const st = new SessionStore<string>();
+    st.join('a', 'm1');
+    st.join('b', 'm1');
+    expect(st.sessionOf('m1')).toBe('b');
+    expect(st.count('a')).toBe(0);
+    expect(st.count('b')).toBe(1);
+    expect(st.leave('m1')).toBe('b');
+    expect(st.sessionOf('m1')).toBeNull();
+    expect(st.count('b')).toBe(0);
   });
 
   it('clear empties a single session only', () => {
