@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # The full chain, for real: a released `bell` binary serves BWP, the relay
+  # connects to it with the bellows-ts client, and the e2e script plays two
+  # browsers. If this passes, a browser in the CI run could have drawn.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: npm install
+      - name: fetch the bell binary (pinned; bump when bellows releases move)
+        run: |
+          curl -fsSL -o bell.tar.gz \
+            https://github.com/patrikpop10/bellows/releases/download/v0.1.4/bell-0.1.4-linux-x64.tar.gz
+          tar xzf bell.tar.gz
+          chmod +x bell
+      - name: start bell serve + relay
+        run: |
+          ./bell serve --port 4222 > bell.log 2>&1 &
+          npx tsx server/relay.ts > relay.log 2>&1 &
+      - run: node scripts/e2e.mjs
+      - if: failure()
+        run: |
+          cat bell.log relay.log 2>/dev/null
